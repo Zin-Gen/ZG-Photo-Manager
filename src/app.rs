@@ -345,6 +345,20 @@ impl ImgApp {
         self.set_current(p);
     }
 
+    /// A file or folder handed over by another start of the program (opened in the Explorer): a picture is shown
+    /// in View whatever mode is on screen, a folder opens in Manage.
+    fn open_from_outside(&mut self, p: PathBuf) {
+        self.open(p);
+        if self.pending_dir.is_none() {
+            self.menu = None;
+            if let Some(d) = self.dups.as_mut() {
+                d.menu = None;
+            }
+            self.manage_mode = false;
+            self.update_wanted();
+        }
+    }
+
     fn set_current(&mut self, p: PathBuf) {
         if self.current.as_ref() != Some(&p) {
             self.current = Some(p);
@@ -966,9 +980,11 @@ impl ImgApp {
             Ok(plan) if plan.existing > 0 => {
                 let n = plan.existing;
                 let dname = dest.file_name().map(|d| d.to_string_lossy().to_string()).unwrap_or_else(|| dest.to_string_lossy().to_string());
+                // on a drive without a Recycle Bin the replaced files cannot come back
+                let old = if platform::has_recycle_bin(&dest) { "go to the Recycle Bin" } else { "are deleted for good" };
                 let lines = vec![
                     format!("{} {} already in \u{201C}{}\u{201D}.", n, if n == 1 { "item is" } else { "items are" }, dname),
-                    "Replace (the old ones go to the Recycle Bin), skip, or keep both?".to_string(),
+                    format!("Replace (the old ones {}), skip, or keep both?", old),
                 ];
                 self.file_ask = Some((crate::dialog::Choice::new("Items already exist", lines, vec!["Replace", "Skip", "Keep both", "Cancel"], 2), plan));
             }
@@ -1862,6 +1878,12 @@ impl ImgApp {
             self.menu_seen = None;
             return;
         };
+        if kind == MenuKind::Dups && self.dups.as_ref().map(|d| d.menu.is_none()).unwrap_or(true) {
+            // its picture is gone (deleted, or a new search began)
+            self.menu = None;
+            self.menu_seen = None;
+            return;
+        }
         if self.menu_seen != Some(pos) {
             // a new menu: Shift held now decides between Delete and Delete permanently (as in Explorer)
             self.menu_seen = Some(pos);
@@ -2160,7 +2182,7 @@ impl eframe::App for ImgApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             platform::bring_to_front();
             if !p.as_os_str().is_empty() {
-                self.open(p);
+                self.open_from_outside(p);
             }
         }
         self.receive(&ctx);
@@ -2615,5 +2637,50 @@ impl eframe::App for ImgApp {
 fn set_tiles(level: &mut Level, ts: Vec<loader::Tile>) {
     for (t, (_, h)) in ts.into_iter().zip(level.tiles.iter_mut()) {
         h.set(t.img, tex_opts(true));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_opened_in_the_explorer_is_shown() {
+        let d = std::env::temp_dir().join(format!("vv_open_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let pic = d.join("a.bmp");
+        std::fs::write(&pic, crate::decode::encode::bmp(&crate::decode::Image::new(8, 8))).unwrap();
+        // Manage, Batch, Duplicates
+        for (batch, dups) in [(false, false), (true, false), (false, true)] {
+            let ctx = egui::Context::default();
+            let repaint = std::sync::Arc::new(std::sync::Mutex::new(Some(ctx.clone())));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut a = ImgApp::new(&cc, Settings::default(), Loader::new(1, repaint.clone()), None, rx, repaint);
+            a.enter_manage(&ctx, Some(d.clone()), None);
+            a.batch_mode = batch;
+            a.dups_mode = dups;
+            let frame = |a: &mut ImgApp| {
+                let inp = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0))), ..Default::default() };
+                let mut f = eframe::Frame::_new_kittest();
+                let _ = ctx.run_ui(inp, |ui| eframe::App::ui(a, ui, &mut f));
+            };
+            frame(&mut a);
+            // started without a file: only the window comes to the front
+            tx.send((PathBuf::new(), None)).unwrap();
+            frame(&mut a);
+            assert!(a.manage_mode);
+            tx.send((pic.clone(), None)).unwrap();
+            frame(&mut a);
+            assert!(!a.manage_mode);
+            assert_eq!(a.current.as_ref(), Some(&pic));
+            // a folder opens in Manage
+            tx.send((d.clone(), None)).unwrap();
+            frame(&mut a);
+            frame(&mut a);
+            assert!(a.manage_mode && !a.batch_mode && !a.dups_mode);
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

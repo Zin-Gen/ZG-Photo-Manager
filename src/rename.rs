@@ -311,7 +311,9 @@ pub fn invalid(name: &str) -> bool {
     let bad = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
     let stem = name.split('.').next().unwrap_or("").to_uppercase();
     name.trim().is_empty() || name.chars().any(|c| bad.contains(&c) || (c as u32) < 32) || name.ends_with('.') || name.ends_with(' ')
-        || ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "LPT1", "LPT2", "LPT3"].contains(&stem.as_str())
+        || ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || ["COM", "LPT"].iter().any(|d| stem.strip_prefix(d).map(|n| n.len() == 1 && ('1'..='9').contains(&n.chars().next().unwrap())).unwrap_or(false))
+        || (if cfg!(windows) { name.encode_utf16().count() } else { name.len() }) > 255 // the longest name a disk takes
 }
 
 /// Problems of the planned targets: (index, problem). With `renames` the sources free their names (they are
@@ -340,8 +342,16 @@ pub fn check(paths: &[PathBuf], targets: &[PathBuf], renames: bool, exists: impl
     out
 }
 
+/// Puts a file waiting under its temporary name back to `from`. Another file of the run may have that name by now;
+/// it is never overwritten, the file then gets a free name. Returns where the file is.
+fn put_back(tmp: &Path, from: &Path) -> PathBuf {
+    let to = if from.exists() { crate::fileops::free_name(from) } else { from.to_path_buf() };
+    if std::fs::rename(tmp, &to).is_ok() { to } else { tmp.to_path_buf() }
+}
+
 /// Renames in two steps (first to temporary names), so names can be swapped; returns the renames done
-/// (old, new) and the failures. On a failure in the second step the file keeps its old name.
+/// (old, new) and the failures. On a failure in the second step the file keeps its old name; when that is taken by
+/// then, it is in both lists, with the name it got (so the queue finds it and Undo brings it back).
 pub fn run(plan: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, String)>) {
     let stamp = std::process::id();
     let mut temp: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
@@ -358,17 +368,24 @@ pub fn run(plan: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<(PathBu
     }
     let mut done = Vec::new();
     for (from, tmp, to) in temp {
-        if to.exists() && key(&to) != key(&from) {
-            let _ = std::fs::rename(&tmp, &from);
-            failed.push((from, "exists".into()));
-            continue;
-        }
-        match std::fs::rename(&tmp, &to) {
-            Ok(()) => done.push((from, to)),
-            Err(e) => {
-                let _ = std::fs::rename(&tmp, &from);
-                failed.push((from, e.kind().to_string()));
+        let why = if to.exists() && key(&to) != key(&from) {
+            "exists".to_string()
+        } else {
+            match std::fs::rename(&tmp, &to) {
+                Ok(()) => {
+                    done.push((from, to));
+                    continue;
+                }
+                Err(e) => e.kind().to_string(),
             }
+        };
+        let now = put_back(&tmp, &from);
+        if now == from {
+            failed.push((from, why));
+        } else {
+            let name = now.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            failed.push((from.clone(), format!("{}, kept as \u{201C}{}\u{201D}", why, name)));
+            done.push((from, now));
         }
     }
     (done, failed)
@@ -395,8 +412,10 @@ pub fn copy_run(plan: &[(PathBuf, PathBuf)], existing: u8) -> (Vec<(PathBuf, Pat
             match existing {
                 2 => to = crate::fileops::free_name(&to),
                 3 => {
-                    if crate::platform::has_recycle_bin(&to) {
-                        crate::platform::move_to_trash(&to);
+                    // a file the bin does not take stays (without a bin the copy overwrites it)
+                    if crate::platform::has_recycle_bin(&to) && !crate::platform::move_to_trash(&to) {
+                        failed.push((from.clone(), "cannot replace".into()));
+                        continue;
                     }
                 }
                 _ => {
@@ -484,5 +503,39 @@ mod tests {
         assert!(f2.is_empty());
         assert_eq!(std::fs::read(d.join("a.jpg")).unwrap(), b"A");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn failed_rename_overwrites_nothing() {
+        let d = std::env::temp_dir().join(format!("vv_ren_fail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.jpg"), b"A").unwrap();
+        std::fs::write(d.join("b.jpg"), b"B").unwrap();
+        // a takes the name of b, then b cannot get its own (its folder does not exist)
+        let plan = vec![(d.join("a.jpg"), d.join("b.jpg")), (d.join("b.jpg"), d.join("no").join("c.jpg"))];
+        let (done, failed) = run(&plan);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(std::fs::read(d.join("b.jpg")).unwrap(), b"A");
+        assert_eq!(std::fs::read(d.join("b (2).jpg")).unwrap(), b"B");
+        // Undo brings both back
+        let back: Vec<(PathBuf, PathBuf)> = done.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
+        assert!(run(&back).1.is_empty());
+        assert_eq!(std::fs::read(d.join("a.jpg")).unwrap(), b"A");
+        assert_eq!(std::fs::read(d.join("b.jpg")).unwrap(), b"B");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn invalid_names() {
+        for n in ["COM5.jpg", "lpt9", "nul.png", "a?.jpg", "a.", ""] {
+            assert!(invalid(n), "{}", n);
+        }
+        assert!(invalid(&"x".repeat(256)));
+        for n in ["COM10.jpg", "COM.jpg", "LPT0", "com\u{e9}t.jpg", "a.jpg"] {
+            assert!(!invalid(n), "{}", n);
+        }
+        assert!(!invalid(&"x".repeat(255)));
     }
 }

@@ -635,7 +635,7 @@ pub fn move_to_trash_many(_p: &[PathBuf]) -> Vec<PathBuf> {
 }
 #[cfg(not(windows))]
 pub fn has_recycle_bin(_p: &Path) -> bool {
-    true
+    false // move_to_trash does nothing here yet, so deleting has to ask
 }
 #[cfg(not(windows))]
 pub fn with_file_bytes<R>(p: &Path, f: impl FnOnce(&[u8]) -> R) -> Option<R> {

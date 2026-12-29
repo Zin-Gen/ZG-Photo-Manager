@@ -329,7 +329,7 @@ impl Batch {
         let meta = &self.meta;
         let mode = if self.cv.existing == 2 { 2 } else { 1 };
         let (t, e) = convert::plan(&paths, &self.cv, mode, &|p| meta.get(p).cloned());
-        let x: HashSet<usize> = if e == 0 { HashSet::new() } else { t.iter().enumerate().filter(|(i, v)| v.iter().any(|q| q.1.exists() && q.1 != paths[*i])).map(|(i, _)| i).collect() };
+        let x: HashSet<usize> = if e == 0 { HashSet::new() } else { t.iter().enumerate().filter(|(_, v)| v.iter().any(|q| q.1.exists())).map(|(i, _)| i).collect() };
         self.cv_cache = Some((self.gen, self.cv.clone(), t.clone(), e, x.clone()));
         (t, e, x)
     }
@@ -425,11 +425,11 @@ impl Batch {
                     RenResult { kind, done, skipped: skipped.len(), failed }
                 }
                 RenKind::UndoCopy => {
-                    // the copies go to the Recycle Bin (removed where the drive has none)
+                    // the copies go to the Recycle Bin (removed only where the drive has none)
                     let mut done = Vec::new();
                     let mut failed = Vec::new();
                     for (p, _) in &plan {
-                        let gone = (crate::platform::has_recycle_bin(p) && crate::platform::move_to_trash(p)) || std::fs::remove_file(p).is_ok() || !p.exists();
+                        let gone = crate::fileops::discard(p) || !p.exists();
                         if gone { done.push((p.clone(), p.clone())) } else { failed.push((p.clone(), "cannot remove".to_string())) }
                     }
                     RenResult { kind, done, skipped: 0, failed }

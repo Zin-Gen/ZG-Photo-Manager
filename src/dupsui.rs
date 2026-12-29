@@ -411,6 +411,9 @@ impl DupsUi {
         self.groups.clear();
         self.group_of.clear();
         self.shown = None;
+        // the groups are gone until the job is done: nothing may point into them
+        self.m_focus = None;
+        self.close_picture_menu();
         let (sources, deep, sens, aspect, threads) = (self.sources.clone(), self.deep, self.sens as f64, self.aspect as f64, self.threads.max(1));
         let use_gpu = self.use_gpu && scan;
         let try_gpu = use_gpu && self.gpu.is_none() && !self.gpu_tried;
@@ -590,6 +593,15 @@ impl DupsUi {
             }
         }
         self.pic_focus = self.pic_focus.filter(|&i| i < self.pics.len());
+        self.close_picture_menu();
+    }
+
+    /// The right-click menu of a picture holds its index, which is not valid any more when the pictures change.
+    fn close_picture_menu(&mut self) {
+        if matches!(self.menu_on, Some(MenuOn::Picture(_))) {
+            self.menu_on = None;
+            self.menu = None;
+        }
     }
 
     fn fix_ab(&mut self) {
@@ -1964,5 +1976,36 @@ impl DupsUi {
                 text_at(ui, view.left() + 12.0, iy + 31.0, lb, view.width() - 24.0, 12.5, col(self.look == Look::Diff || self.flip_b));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focus_does_not_outlive_the_groups() {
+        let ctx = egui::Context::default();
+        let mut d = DupsUi::new([90.0, 5.0, 0.0, 2.0, 300.0, 300.0], Arc::new(Mutex::new(None)));
+        d.pics = (0..4).map(|n| Pic { path: format!("/x/{}.jpg", n).into(), w: 10, h: 10, ..Default::default() }).collect();
+        d.groups = vec![vec![0, 1], vec![2, 3]];
+        d.after_change();
+        d.tab = Tab::Matches;
+        d.m_focus = Some((1, 1));
+        d.menu_for_picture(3, pos2(0.0, 0.0));
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 800.0));
+        let frame = |d: &mut DupsUi| {
+            let inp = egui::RawInput { screen_rect: Some(area), ..Default::default() };
+            let _ = ctx.run_ui(inp, |ui| {
+                d.ui(ui, area, None, &crate::config::THEMES[0], Color32::GREEN, true);
+            });
+        };
+        frame(&mut d);
+        // other settings: the groups are made again, and Matches is drawn while that runs
+        d.start(false, &egui::Context::default());
+        let (_tx, rx) = std::sync::mpsc::channel();
+        d.job.as_mut().unwrap().rx = rx;
+        frame(&mut d);
+        assert!(d.m_focus.is_none() && d.menu.is_none() && d.menu_on.is_none());
     }
 }

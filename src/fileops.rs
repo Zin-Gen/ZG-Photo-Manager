@@ -71,7 +71,7 @@ pub fn plan(paths: &[PathBuf], dest: &Path, force_move: bool, force_copy: bool) 
         };
         steps.push(Step { from: p.clone(), to: dest.join(name), mv });
     }
-    let existing = steps.iter().filter(|s| s.to.exists()).count();
+    let existing = steps.iter().filter(|s| s.to.exists() && !same_place(&s.from, &s.to)).count();
     Ok(Plan { steps, existing, dest: dest.to_path_buf() })
 }
 
@@ -105,6 +105,27 @@ pub fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
 
 fn remove_all(p: &Path) -> std::io::Result<()> {
     if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }
+}
+
+/// Takes a file or folder away: into the Recycle Bin, or for good on a drive that has none. False when it is still
+/// there. When the bin does not take it (too big and the user said No to Windows, a file in use), it stays.
+pub fn discard(p: &Path) -> bool {
+    discard_with(p, crate::platform::has_recycle_bin(p), crate::platform::move_to_trash)
+}
+
+fn discard_with(p: &Path, has_bin: bool, trash: impl Fn(&Path) -> bool) -> bool {
+    if has_bin { trash(p) } else { remove_all(p).is_ok() }
+}
+
+/// Whether both paths name the same file (the same folder can be written in several ways, and names do not
+/// differ in case on Windows).
+fn same_place(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let name = |p: &Path| p.file_name().map(|n| if cfg!(windows) { n.to_string_lossy().to_lowercase() } else { n.to_string_lossy().to_string() });
+    let dir = |p: &Path| p.parent().and_then(|d| std::fs::canonicalize(d).ok());
+    name(a) == name(b) && dir(a).is_some() && dir(a) == dir(b)
 }
 
 /// One move or copy; a move to another drive is a copy and then removing the original.
@@ -161,7 +182,14 @@ pub fn run(plan: Plan, existing: Existing) -> Outcome {
     let mut out = Outcome { done: Vec::new(), failed: Vec::new(), skipped: 0, moved, dest: plan.dest.clone(), undo: false };
     for s in plan.steps {
         let mut to = s.to.clone();
-        if to.exists() {
+        if to.exists() && same_place(&s.from, &to) {
+            // a copy next to the original gets a number, whatever was chosen for the others; a move has nothing to do
+            if s.mv {
+                out.skipped += 1;
+                continue;
+            }
+            to = free_name(&to);
+        } else if to.exists() {
             match existing {
                 Existing::Skip => {
                     out.skipped += 1;
@@ -169,7 +197,7 @@ pub fn run(plan: Plan, existing: Existing) -> Outcome {
                 }
                 Existing::KeepBoth => to = free_name(&to),
                 Existing::Replace => {
-                    if !crate::platform::move_to_trash(&to) && remove_all(&to).is_err() {
+                    if !discard(&to) {
                         out.failed.push((s.from.clone(), "cannot replace".into()));
                         continue;
                     }
@@ -184,7 +212,7 @@ pub fn run(plan: Plan, existing: Existing) -> Outcome {
     out
 }
 
-/// Undoes what `run` did: moved items go back, copies go to the Recycle Bin.
+/// Undoes what `run` did: moved items go back, copies go to the Recycle Bin (removed where the drive has none).
 pub fn undo(done: Vec<Done>) -> Outcome {
     let mut out = Outcome { done: Vec::new(), failed: Vec::new(), skipped: 0, moved: true, dest: PathBuf::new(), undo: true };
     for d in done.into_iter().rev() {
@@ -199,7 +227,7 @@ pub fn undo(done: Vec<Done>) -> Outcome {
                 }
             }
             Done::Copied { to } => {
-                if crate::platform::move_to_trash(to) || remove_all(to).is_ok() {
+                if discard(to) {
                     out.done.push(d.clone());
                 } else {
                     out.failed.push((to.clone(), "cannot remove the copy".into()));
@@ -244,5 +272,41 @@ mod tests {
         assert!(plan(&[a.clone()], &a.join("sub"), false, false).is_err());
         assert!(plan(&[a.join("x.png")], &a, false, false).unwrap().steps.is_empty());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn copy_into_the_same_folder() {
+        let d = std::env::temp_dir().join(format!("vv_same_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("x.png"), b"1").unwrap();
+        // the same folder written another way
+        for dest in [d.clone(), d.join("sub").join("..")] {
+            for (k, ex) in [Existing::Replace, Existing::Skip, Existing::KeepBoth].into_iter().enumerate() {
+                let p = plan(&[d.join("x.png")], &dest, false, true).unwrap();
+                assert_eq!(p.existing, 0); // nothing to ask
+                let o = run(p, ex);
+                assert_eq!((o.done.len(), o.failed.len()), (1, 0), "{}", o.message());
+                assert_eq!(std::fs::read(d.join("x.png")).unwrap(), b"1");
+                assert!(d.join(format!("x ({}).png", k + 2)).exists());
+            }
+            for k in 2..5 {
+                std::fs::remove_file(d.join(format!("x ({}).png", k))).unwrap();
+            }
+            let o = run(plan(&[d.join("x.png")], &dest, true, false).unwrap(), Existing::Replace);
+            assert!(o.done.is_empty() && o.failed.is_empty());
+            assert_eq!(std::fs::read(d.join("x.png")).unwrap(), b"1");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn nothing_deleted_when_the_bin_refuses() {
+        let f = std::env::temp_dir().join(format!("vv_bin_{}.png", std::process::id()));
+        std::fs::write(&f, b"1").unwrap();
+        assert!(!discard_with(&f, true, |_| false));
+        assert!(f.exists());
+        assert!(discard_with(&f, false, |_| unreachable!()));
+        assert!(!f.exists());
     }
 }

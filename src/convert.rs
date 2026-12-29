@@ -170,7 +170,8 @@ pub fn plan(items: &[PathBuf], set: &ConvertSet, existing: u8, meta: &dyn Fn(&Pa
                 continue;
             }
             let mut to = dir.join(format!("{}.{}", name, EXTS[f]));
-            let on_disk = to.exists() && to != *src;
+            // the picture itself counts too: it would be overwritten like any other file
+            let on_disk = to.exists();
             if on_disk {
                 exists += 1;
             }
@@ -332,7 +333,7 @@ fn convert_stream(src: &Path, targets: &[(usize, PathBuf)], set: &ConvertSet, ov
         let mirror = set.ops.iter().filter(|o| **o == Op::FlipH).count() % 2 == 1;
         let mut written = 0;
         for (f, to) in targets {
-            if to.exists() && !overwrite && to != src {
+            if to.exists() && !overwrite {
                 continue; // skipped
             }
             let rows = st.rows()?;
@@ -428,7 +429,7 @@ pub fn convert_one(src: &Path, targets: &[(usize, PathBuf)], set: &ConvertSet, o
     let upright = std::cell::OnceCell::new();
     let mut written = 0;
     for (f, to) in targets {
-        if to.exists() && !overwrite && to != src {
+        if to.exists() && !overwrite {
             continue; // skipped
         }
         let img = if orient > 1 && (exif.is_none() || *f >= 2) { upright.get_or_init(|| decode::orient(&img, orient)) } else { &img };
@@ -521,6 +522,38 @@ mod tests {
         assert_eq!(clean_path("C:\\a b"), "C:\\a b");
         assert_eq!(clean_path("\""), "\"");
         assert_eq!(clean_path(""), "");
+    }
+
+    /// JPG to JPG in its own folder: the original is a file that exists, like any other
+    #[test]
+    fn the_original_is_not_overwritten_unasked() {
+        let d = std::env::temp_dir().join(format!("vv_conv_self_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.jpg");
+        let bytes = decode::jpeg_enc::encode(&Image::new(40, 30), 95, [0; 3]);
+        std::fs::write(&p, &bytes).unwrap();
+        let mut set = ConvertSet { subfolder_on: false, jpeg_quality: 10, ..Default::default() };
+        for (k, f) in set.formats.iter_mut().enumerate() {
+            f.on = k == 0;
+        }
+        // skip
+        let (t, exists) = plan(&[p.clone()], &set, 1, &|_| None);
+        assert_eq!(exists, 1);
+        assert_eq!(convert_one(&p, &t[0], &set, false), Ok(0));
+        assert_eq!(std::fs::read(&p).unwrap(), bytes);
+        assert_eq!(convert_stream(&p, &t[0], &set, false), Some(Ok(0)));
+        assert_eq!(std::fs::read(&p).unwrap(), bytes);
+        // add a number
+        let (t, _) = plan(&[p.clone()], &set, 2, &|_| None);
+        assert_eq!(t[0][0].1, d.join("a (2).jpg"));
+        assert_eq!(convert_one(&p, &t[0], &set, false), Ok(1));
+        assert_eq!(std::fs::read(&p).unwrap(), bytes);
+        // overwrite, when that is what was chosen
+        let (t, _) = plan(&[p.clone()], &set, 3, &|_| None);
+        assert_eq!(convert_one(&p, &t[0], &set, true), Ok(1));
+        assert_ne!(std::fs::read(&p).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// CONV_FILES="a.tif b.tif" CONV_OUT=dir: converted as a stream of rows and whole in memory, the same files
