@@ -1,0 +1,36 @@
+# build output
+/target/
+*.exe
+*.pdb
+*.zip
+
+# settings and thumbnails of the program (they hold paths of your own pictures)
+*.ini
+Thumbnails/
+thumbs/
+Thumbs.db
+
+# pictures: none belong in this repository
+/testdata/
+*.jpg
+*.jpeg
+*.png
+*.gif
+*.bmp
+*.tif
+*.tiff
+*.webp
+*.avif
+*.tga
+*.dds
+*.psd
+*.psb
+*.afphoto
+*.afdesign
+*.af
+
+# system and editors
+.DS_Store
+desktop.ini
+.vscode/
+.idea/
