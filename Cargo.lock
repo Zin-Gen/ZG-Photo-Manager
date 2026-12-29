@@ -2891,7 +2891,7 @@ dependencies = [
 
 [[package]]
 name = "zgphotomanager"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "bcdec_rs",
  "eframe",

@@ -1,4 +1,4 @@
-ZG Photo Manager 0.9.3
+ZG Photo Manager 0.9.4
 ======================
 
 A fast picture viewer for Windows. Free software (GPL v3), no telemetry, no network access.
@@ -139,6 +139,8 @@ Moving and copying (Manage and Batch)
   (in the tree or the folder)            Shift always moves, Ctrl always copies; the label at the
                                          pointer says what will happen
   existing files                         Replace (the old ones go to the Recycle Bin), Skip, Keep both
+                                         (on a drive without a Recycle Bin Replace deletes the old ones for
+                                         good, the question says so); a copy into the same folder gets a number
   Ctrl+Z                                 undoes the last move / copy (copies go to the Recycle Bin)
 
 Building from source (Rust)
