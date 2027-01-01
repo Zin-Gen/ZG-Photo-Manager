@@ -3,6 +3,8 @@
 *.exe
 *.pdb
 *.zip
+# except the packaged program for download
+!/download/*.zip
 
 # settings and thumbnails of the program (they hold paths of your own pictures)
 *.ini
