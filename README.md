@@ -4,8 +4,8 @@ A fast picture viewer and manager for Windows, written in Rust. Free software, n
 
 ## Download
 
-[ZG Photo Manager 0.9.4 for Windows (64-bit)](https://github.com/Zin-Gen/ZG-Photo-Manager/raw/main/download/ZG-Photo-Manager-0.9.4-windows.zip):
-unpack the zip anywhere and start `ZG Photo Manager.exe`. There is no installer.
+[ZG Photo Manager 0.9.4 for Windows (64-bit)](https://github.com/Zin-Gen/ZG-Photo-Manager/raw/main/download/ZG-Photo-Manager-0.9.4-windows.zip)
+(5.0 MB): unpack the zip anywhere and start `ZG Photo Manager.exe`. There is no installer.
 
 ## What it does
 
