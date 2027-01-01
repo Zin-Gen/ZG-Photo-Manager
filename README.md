@@ -2,6 +2,11 @@
 
 A fast picture viewer and manager for Windows, written in Rust. Free software, no telemetry, no network access.
 
+## Download
+
+[Latest version for Windows (64-bit)](https://github.com/Zin-Gen/ZG-Photo-Manager/releases/latest): unpack the zip
+anywhere and start `ZG Photo Manager.exe`. There is no installer.
+
 ## What it does
 
 - **View**: one picture at a time, zoom, animations, EXIF and file information, embedded ICC profiles converted to sRGB
@@ -41,9 +46,11 @@ You need [Rust](https://rustup.rs/) and the MinGW-w64 linker. On Ubuntu or Debia
 sudo apt install gcc-mingw-w64-x86-64
 rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
+cp target/x86_64-pc-windows-gnu/release/zgphotomanager.exe "ZG Photo Manager.exe"
 ```
 
-The program is then `target/x86_64-pc-windows-gnu/release/zgphotomanager.exe`.
+The program is released as `ZG Photo Manager.exe`. Cargo does not allow spaces in a program name, hence the copy
+at the end. The settings stay in `zgphotomanager.ini`, whatever the exe is called.
 
 Tests: `cargo test --release`. The test `attack_files` needs damaged sample files that are not in this repository,
 so it fails without them; skip it with `cargo test --release -- --skip attack_files`.
